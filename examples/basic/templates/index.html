@@ -1,0 +1,9 @@
+{{template "base" .}}
+{{define "title"}}Members{{end}}
+{{define "content"}}
+<h1>Members</h1>
+<ul>{{range .Members}}<li><a href="{{.Link}}">{{.Author}}</a></li>{{else}}<li>No members yet.</li>{{end}}</ul>
+{{if .User}}<p>Signed in as {{.User}}. <a href="/manage">Manage</a></p>
+<form method="post" action="/logout"><button>Sign out</button></form>
+{{else}}<p><a href="/login">Sign in</a></p>{{end}}
+{{end}}

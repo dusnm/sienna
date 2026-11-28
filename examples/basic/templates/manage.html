@@ -1,0 +1,7 @@
+{{template "base" .}}
+{{define "title"}}Manage{{end}}
+{{define "content"}}
+<h1>Manage</h1>
+<p>Hello {{.User}}, there are {{len .Members}} members.</p>
+<p><a href="/">Back</a></p>
+{{end}}

@@ -1,0 +1,9 @@
+{{template "base" .}}
+{{define "title"}}{{.Status}} {{.Title}}{{end}}
+{{define "content"}}
+<h1>{{.Status}} {{.Title}}</h1>
+{{with .Detail}}<p>{{.}}</p>{{end}}
+{{with .Errors}}<ul>{{range .}}<li>{{.Pointer}}{{.Parameter}}: {{.Detail}}</li>{{end}}</ul>{{end}}
+{{with .RequestID}}<p><small>Request ID: {{.}}</small></p>{{end}}
+<p><a href="/">Home</a></p>
+{{end}}

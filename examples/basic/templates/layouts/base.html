@@ -1,0 +1,11 @@
+{{define "base"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{block "title" .}}sienna example{{end}}</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <main>{{block "content" .}}{{end}}</main>
+</body>
+</html>{{end}}
