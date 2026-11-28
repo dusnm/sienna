@@ -43,6 +43,18 @@ func goCmd(t *testing.T, dir string, args ...string) {
 	}
 }
 
+// testArgs runs generated tests with the race detector when cgo is
+// available, since it requires it.
+func testArgs(t *testing.T) []string {
+	t.Helper()
+	out, err := exec.Command("go", "env", "CGO_ENABLED").Output()
+	if err == nil && strings.TrimSpace(string(out)) == "1" {
+		return []string{"test", "-race", "./..."}
+	}
+
+	return []string{"test", "./..."}
+}
+
 func TestInitRequiresVersionOrReplace(t *testing.T) {
 	_, stderr, code := run(t, t.TempDir(), "init", "example.com/demo", "--no-git", "--no-tidy")
 	if code != 1 || !strings.Contains(stderr, "--replace") {
@@ -65,7 +77,7 @@ func TestInitEveryKindCompilesAndPasses(t *testing.T) {
 
 			p := filepath.Join(dir, "demo")
 			goCmd(t, p, "vet", "./...")
-			goCmd(t, p, "test", "./...")
+			goCmd(t, p, testArgs(t)...)
 
 			if _, err := os.Stat(filepath.Join(p, "templates")); (err == nil) != (kind != "api") {
 				t.Errorf("templates dir presence wrong for %s", kind)
@@ -114,7 +126,7 @@ func TestNewAndRoutes(t *testing.T) {
 	}
 
 	goCmd(t, p, "vet", "./...")
-	goCmd(t, p, "test", "./...")
+	goCmd(t, p, testArgs(t)...)
 
 	stdout, stderr, code := run(t, p, "routes", "--json")
 	if code != 0 {

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"sync"
 [[- if .Web]]
 
 	"github.com/dusnm/sienna/render"
@@ -23,20 +24,43 @@ type Resources struct {
 }
 
 // Container lazily constructs services and closes them on shutdown.
+//
+// It is safe for concurrent use: each service is constructed once, on
+// first use, no matter how many goroutines ask for it. A Container must
+// not be copied; always use the pointer returned by New.
 type Container struct {
 	Config *config.Config
 
-	res         Resources
-	logger      *slog.Logger
-	auditLogger *slog.Logger
+	res Resources
+
+	loggerOnce sync.Once
+	logger     *slog.Logger
+
+	auditLoggerOnce sync.Once
+	auditLogger     *slog.Logger
 [[- if .Web]]
-	renderer    *render.Renderer
-	sessions    *identity.Sessions
+
+	assetsOnce sync.Once
+	assets     fs.FS
+
+	rendererOnce sync.Once
+	renderer     *render.Renderer
+	rendererErr  error
+
+	sessionsOnce sync.Once
+	sessions     *identity.Sessions
 [[- end]]
 [[- if .API]]
-	tokens      *identity.Tokens
+
+	tokensOnce sync.Once
+	tokens     *identity.Tokens
 [[- end]]
-	closers     []io.Closer
+
+	closeMu   sync.Mutex
+	closers   []io.Closer
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // New creates a container.
@@ -47,14 +71,14 @@ func New(cfg *config.Config, res Resources) *Container {
 // Logger is the application logger (stderr): text in development, JSON
 // otherwise.
 func (c *Container) Logger() *slog.Logger {
-	if c.logger == nil {
+	c.loggerOnce.Do(func() {
 		opts := &slog.HandlerOptions{Level: c.Config.LogLevel}
 		if c.Config.Dev {
 			c.logger = slog.New(slog.NewTextHandler(os.Stderr, opts))
 		} else {
 			c.logger = slog.New(slog.NewJSONHandler(os.Stderr, opts))
 		}
-	}
+	})
 
 	return c.logger
 }
@@ -62,9 +86,9 @@ func (c *Container) Logger() *slog.Logger {
 // AuditLogger writes audit events as JSON to stdout, separate from the
 // application log on stderr.
 func (c *Container) AuditLogger() *slog.Logger {
-	if c.auditLogger == nil {
+	c.auditLoggerOnce.Do(func() {
 		c.auditLogger = slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	}
+	})
 
 	return c.auditLogger
 }
@@ -73,43 +97,44 @@ func (c *Container) AuditLogger() *slog.Logger {
 // Assets serves static files: from disk in development (no rebuild
 // needed), embedded otherwise.
 func (c *Container) Assets() fs.FS {
-	if c.Config.Dev {
-		return os.DirFS("assets")
-	}
+	c.assetsOnce.Do(func() {
+		if c.Config.Dev {
+			c.assets = os.DirFS("assets")
+			return
+		}
 
-	sub, err := fs.Sub(c.res.Assets, "assets")
-	if err != nil {
-		panic(err) // the embed directive guarantees the directory exists
-	}
+		sub, err := fs.Sub(c.res.Assets, "assets")
+		if err != nil {
+			panic(err) // the embed directive guarantees the directory exists
+		}
 
-	return sub
+		c.assets = sub
+	})
+
+	return c.assets
 }
 
 // Renderer renders HTML pages. In development templates are re-read from
-// disk on every render.
+// disk on every render. The result, including a parse error, is computed
+// once: the templates are embedded, so retrying could not succeed.
 func (c *Container) Renderer() (*render.Renderer, error) {
-	if c.renderer == nil {
+	c.rendererOnce.Do(func() {
 		fsys := c.res.Templates
 		if c.Config.Dev {
 			fsys = os.DirFS(".")
 		}
 
-		r, err := render.New(fsys, render.Options{Reload: c.Config.Dev})
-		if err != nil {
-			return nil, err
-		}
+		c.renderer, c.rendererErr = render.New(fsys, render.Options{Reload: c.Config.Dev})
+	})
 
-		c.renderer = r
-	}
-
-	return c.renderer, nil
+	return c.renderer, c.rendererErr
 }
 
 // Sessions issues and verifies session cookies.
 func (c *Container) Sessions() *identity.Sessions {
-	if c.sessions == nil {
+	c.sessionsOnce.Do(func() {
 		c.sessions = identity.NewSessions(c.Config.SessionKey, !c.Config.Dev)
-	}
+	})
 
 	return c.sessions
 }
@@ -118,26 +143,48 @@ func (c *Container) Sessions() *identity.Sessions {
 
 // Tokens authenticates API bearer tokens.
 func (c *Container) Tokens() *identity.Tokens {
-	if c.tokens == nil {
+	c.tokensOnce.Do(func() {
 		c.tokens = identity.NewTokens(c.Config.APITokens)
-	}
+	})
 
 	return c.tokens
 }
 [[- end]]
 
 // OnClose registers a resource (database, client, ...) to be closed on
-// shutdown, in reverse registration order.
+// shutdown, in reverse registration order. A resource registered after
+// Close has run is closed immediately, so nothing leaks.
 func (c *Container) OnClose(cl io.Closer) {
-	c.closers = append(c.closers, cl)
+	c.closeMu.Lock()
+	if !c.closed {
+		c.closers = append(c.closers, cl)
+		c.closeMu.Unlock()
+
+		return
+	}
+	c.closeMu.Unlock()
+
+	if err := cl.Close(); err != nil {
+		c.Logger().Error("closing a resource registered after shutdown", slog.Any("error", err))
+	}
 }
 
-// Close implements io.Closer.
+// Close closes every registered resource once, in reverse registration
+// order. Later calls return the same error without closing anything again.
 func (c *Container) Close() error {
-	var errs []error
-	for i := len(c.closers) - 1; i >= 0; i-- {
-		errs = append(errs, c.closers[i].Close())
-	}
+	c.closeOnce.Do(func() {
+		c.closeMu.Lock()
+		closers := c.closers
+		c.closers, c.closed = nil, true
+		c.closeMu.Unlock()
 
-	return errors.Join(errs...)
+		var errs []error
+		for i := len(closers) - 1; i >= 0; i-- {
+			errs = append(errs, closers[i].Close())
+		}
+
+		c.closeErr = errors.Join(errs...)
+	})
+
+	return c.closeErr
 }

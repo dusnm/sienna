@@ -1,0 +1,133 @@
+package container_test
+
+import (
+	"errors"
+[[- if .Web]]
+	"os"
+[[- end]]
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"[[.Module]]/pkg/config"
+	"[[.Module]]/pkg/container"
+)
+
+func newContainer() *container.Container {
+	cfg := &config.Config{
+[[- if .Web]]
+		SessionKey: make([]byte, 32),
+[[- end]]
+[[- if .API]]
+		APITokens: []string{"test-token-0123456789abcdef0123456789"},
+[[- end]]
+	}
+
+	return container.New(cfg, container.Resources{
+[[- if .Web]]
+		Assets:    os.DirFS("../.."),
+		Templates: os.DirFS("../.."),
+[[- end]]
+	})
+}
+
+// services calls every getter and returns what each one produced.
+func services(t *testing.T, c *container.Container) []any {
+[[- if .Web]]
+	r, err := c.Renderer()
+	if err != nil {
+		t.Error(err)
+	}
+
+[[- end]]
+	return []any{
+		c.Logger(),
+		c.AuditLogger(),
+[[- if .Web]]
+		r,
+		c.Sessions(),
+[[- end]]
+[[- if .API]]
+		c.Tokens(),
+[[- end]]
+	}
+}
+
+// Run with -race: concurrent first use must construct each service once.
+func TestGettersConcurrent(t *testing.T) {
+	c := newContainer()
+	const n = 64
+
+	start := make(chan struct{})
+	results := make([][]any, n)
+
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			<-start
+			results[i] = services(t, c)
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	for i := 1; i < n; i++ {
+		for j, svc := range results[i] {
+			if svc != results[0][j] {
+				t.Fatalf("goroutine %d got a different instance of service %d (%T)", i, j, svc)
+			}
+		}
+	}
+}
+
+type closer struct {
+	calls *atomic.Int32
+	err   error
+}
+
+func (c closer) Close() error {
+	c.calls.Add(1)
+	return c.err
+}
+
+func TestCloseOnce(t *testing.T) {
+	c := newContainer()
+	errBoom := errors.New("boom")
+
+	var calls atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			var err error
+			if i == 0 {
+				err = errBoom
+			}
+
+			c.OnClose(closer{calls: &calls, err: err})
+		})
+	}
+
+	wg.Wait()
+
+	var errs [2]error
+	for i := range errs {
+		wg.Go(func() { errs[i] = c.Close() })
+	}
+
+	wg.Wait()
+
+	if got := calls.Load(); got != 32 {
+		t.Fatalf("closers ran %d times, want 32", got)
+	}
+
+	if !errors.Is(errs[0], errBoom) || !errors.Is(errs[1], errBoom) {
+		t.Fatalf("Close errors %v, %v", errs[0], errs[1])
+	}
+
+	// Registered after shutdown: closed right away.
+	c.OnClose(closer{calls: &calls})
+	if got := calls.Load(); got != 33 {
+		t.Fatalf("late closer not closed: %d", got)
+	}
+}
