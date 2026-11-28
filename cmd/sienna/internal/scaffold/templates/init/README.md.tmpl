@@ -1,0 +1,49 @@
+# [[.Name]]
+
+A [sienna](https://github.com/dusnm/sienna) application.
+
+## Development
+
+```sh
+sienna dev            # build, run, rebuild on change (reads .env)
+sienna routes         # list routes
+sienna new --help     # generate handlers, pages, middleware, authenticators
+go test ./...
+```
+
+`.env` was generated with fresh secrets and is git-ignored; `.env.example`
+documents every setting.
+[[- if .Web]]
+
+Sign-in is wired up but **fails closed** until you implement
+`verifyCredentials` in `pkg/handlers/login/login.go`.
+[[- end]]
+[[- if .API]]
+
+Try the API with the token from `.env`:
+
+```sh
+curl -H "Authorization: Bearer $APP_API_TOKENS" localhost:8080/api/v1/me
+```
+[[- end]]
+
+## Layout
+
+```
+main.go              embeds assets and templates, runs cmd
+cmd/                 serve, routes, version
+pkg/config           environment configuration
+pkg/container        service construction and shutdown
+pkg/app              middleware stack and routes (`// sienna:routes` marks where `sienna new` adds routes)
+pkg/identity         authenticators and principals
+pkg/handlers/...     handlers, one package per feature
+templates/, assets/  HTML templates and static files
+```
+
+## Deployment
+
+```sh
+sienna build --deploy --target linux/amd64
+```
+
+writes a static binary plus a systemd unit and NGINX config to `dist/`.

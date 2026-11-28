@@ -1,0 +1,10 @@
+{{template "base" .}}
+{{define "content"}}
+<h1>Welcome to [[.Name]]</h1>
+{{if .User}}
+<p>Signed in as {{.User}}.</p>
+<form method="post" action="/logout"><button>Sign out</button></form>
+{{else}}
+<p><a href="/login">Sign in</a></p>
+{{end}}
+{{end}}

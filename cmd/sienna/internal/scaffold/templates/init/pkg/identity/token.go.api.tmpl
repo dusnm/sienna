@@ -1,0 +1,70 @@
+[[- if not .Web]]
+// Package identity holds the application's authenticators and principals.
+[[end -]]
+package identity
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/dusnm/sienna/auth"
+)
+
+// Client is an API client authenticated by a bearer token.
+type Client struct {
+	ID string `json:"id"`
+}
+
+// PrincipalID implements auth.Principal.
+func (c Client) PrincipalID() string { return c.ID }
+
+var errInvalidToken = errors.New("invalid bearer token")
+
+// Tokens authenticates "Authorization: Bearer <token>" against a fixed set
+// of tokens. Only SHA-256 digests are kept in memory. It implements
+// auth.Authenticator and auth.Challenger.
+type Tokens struct {
+	digests [][sha256.Size]byte
+}
+
+// NewTokens creates a token authenticator.
+func NewTokens(tokens []string) *Tokens {
+	t := &Tokens{}
+	for _, tok := range tokens {
+		t.digests = append(t.digests, sha256.Sum256([]byte(tok)))
+	}
+
+	return t
+}
+
+// Authenticate implements auth.Authenticator.
+func (t *Tokens) Authenticate(r *http.Request) (auth.Principal, error) {
+	h := r.Header.Get("Authorization")
+	tok, ok := strings.CutPrefix(h, "Bearer ")
+	if !ok {
+		return nil, auth.ErrNoCredentials
+	}
+
+	digest := sha256.Sum256([]byte(strings.TrimSpace(tok)))
+	match := -1
+	for i, d := range t.digests {
+		// Compare against every token to keep timing independent of
+		// which one matched.
+		if subtle.ConstantTimeCompare(d[:], digest[:]) == 1 {
+			match = i
+		}
+	}
+
+	if match < 0 {
+		return nil, errInvalidToken
+	}
+
+	return Client{ID: "token:" + hex.EncodeToString(digest[:4])}, nil
+}
+
+// Challenge implements auth.Challenger.
+func (t *Tokens) Challenge() string { return `Bearer realm="api"` }

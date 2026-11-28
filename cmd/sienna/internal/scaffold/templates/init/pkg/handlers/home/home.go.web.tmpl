@@ -1,0 +1,29 @@
+// Package home serves the landing page.
+package home
+
+import (
+	"net/http"
+
+	"github.com/dusnm/sienna"
+	"github.com/dusnm/sienna/auth"
+	"github.com/dusnm/sienna/render"
+
+	"[[.Module]]/pkg/identity"
+)
+
+// Data is the index page's template data.
+type Data struct {
+	User string
+}
+
+// Index renders the landing page.
+func Index(pages *render.Renderer) sienna.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		var d Data
+		if u, ok := auth.From[identity.User](r.Context()); ok {
+			d.User = u.ID
+		}
+
+		return pages.Render(w, http.StatusOK, "index.html", d)
+	}
+}

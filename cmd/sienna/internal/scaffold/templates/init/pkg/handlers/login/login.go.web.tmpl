@@ -1,0 +1,81 @@
+// Package login implements signing in and out.
+package login
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/dusnm/sienna"
+	"github.com/dusnm/sienna/audit"
+	"github.com/dusnm/sienna/auth"
+	"github.com/dusnm/sienna/render"
+
+	"[[.Module]]/pkg/identity"
+)
+
+// Data is the login page's template data.
+type Data struct {
+	Username string
+	Error    string
+}
+
+var errInvalidCredentials = errors.New("invalid credentials")
+
+// verifyCredentials checks a username and password.
+//
+// TODO: look the user up in your user store and verify the password with
+// a slow hash (argon2id or bcrypt). Until then every sign-in fails, so the
+// application is never left open by default.
+func verifyCredentials(username, password string) (identity.User, error) {
+	_ = password
+
+	return identity.User{}, errInvalidCredentials
+}
+
+// Form renders the sign-in form.
+func Form(pages *render.Renderer) sienna.HandlerFunc {
+	return pages.Page("login.html", http.StatusOK, Data{})
+}
+
+// Submit handles the sign-in form.
+func Submit(pages *render.Renderer, sessions *identity.Sessions) sienna.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		form, err := sienna.DecodeForm(r, 8<<10)
+		if err != nil {
+			return err
+		}
+
+		username := form.Get("username")
+		audit.Add(r.Context(), slog.String("username", username))
+
+		u, err := verifyCredentials(username, form.Get("password"))
+		if errors.Is(err, errInvalidCredentials) {
+			return pages.Render(w, http.StatusUnauthorized, "login.html", Data{
+				Username: username,
+				Error:    "Invalid username or password.",
+			})
+		}
+
+		if err != nil {
+			return sienna.Internal(err)
+		}
+
+		if err := sessions.Issue(w, u); err != nil {
+			return sienna.Internal(err)
+		}
+
+		auth.SetPrincipal(r.Context(), u)
+
+		return sienna.Redirect(w, r, "/", http.StatusSeeOther)
+	}
+}
+
+// Logout clears the session.
+func Logout(sessions *identity.Sessions) sienna.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		sessions.Clear(w)
+
+		return sienna.Redirect(w, r, "/", http.StatusSeeOther)
+	}
+}

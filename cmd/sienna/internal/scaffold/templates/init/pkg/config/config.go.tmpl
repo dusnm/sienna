@@ -1,0 +1,153 @@
+// Package config loads the application configuration from the environment.
+package config
+
+import (
+[[- if .Web]]
+	"crypto/rand"
+	"encoding/base64"
+[[- end]]
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/dusnm/sienna/middleware"
+	"github.com/dusnm/sienna/server"
+)
+
+// Environment variables.
+const (
+	EnvDev             = "APP_DEV"
+	EnvNetwork         = "APP_NETWORK"
+	EnvAddr            = "APP_ADDR"
+	EnvSocketPath      = "APP_SOCKET_PATH"
+	EnvTrustedProxies  = "APP_TRUSTED_PROXIES"
+	EnvLogLevel        = "APP_LOG_LEVEL"
+	EnvRequestIDHeader = "APP_REQUEST_ID_HEADER"
+[[- if .Web]]
+	EnvSessionKey      = "APP_SESSION_KEY"
+[[- end]]
+[[- if .API]]
+	EnvAPITokens       = "APP_API_TOKENS"
+[[- end]]
+)
+
+// Config is the application configuration.
+type Config struct {
+	// Dev enables development conveniences: templates and assets are read
+	// from disk and missing secrets are generated.
+	Dev bool
+
+	Network    server.Network
+	Addr       string
+	SocketPath string
+
+	TrustedProxies  []netip.Prefix
+	LogLevel        slog.Level
+	RequestIDHeader string
+[[- if .Web]]
+
+	// SessionKey signs session cookies.
+	SessionKey []byte
+[[- end]]
+[[- if .API]]
+
+	// APITokens are the accepted bearer tokens.
+	APITokens []string
+[[- end]]
+
+	// Warnings are logged at startup.
+	Warnings []string
+}
+
+// New reads and validates the configuration.
+func New() (*Config, error) {
+	var errs []error
+	cfg := &Config{
+		Dev:             isTrue(os.Getenv(EnvDev)),
+		Addr:            getenv(EnvAddr, "localhost:8080"),
+		SocketPath:      getenv(EnvSocketPath, "/run/[[.Name]]/[[.Name]].sock"),
+		RequestIDHeader: os.Getenv(EnvRequestIDHeader),
+	}
+
+	network, err := server.ParseNetwork(getenv(EnvNetwork, "tcp"))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", EnvNetwork, err))
+	}
+
+	cfg.Network = network
+
+	if cfg.Network == server.Unix && !filepath.IsAbs(cfg.SocketPath) {
+		errs = append(errs, fmt.Errorf("%s must be an absolute path", EnvSocketPath))
+	}
+
+	if v := os.Getenv(EnvTrustedProxies); v != "" {
+		cfg.TrustedProxies, err = middleware.ParsePrefixes(strings.Split(v, ",")...)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", EnvTrustedProxies, err))
+		}
+	}
+
+	if err := cfg.LogLevel.UnmarshalText([]byte(getenv(EnvLogLevel, "info"))); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", EnvLogLevel, err))
+	}
+[[- if .Web]]
+
+	if v := os.Getenv(EnvSessionKey); v != "" {
+		cfg.SessionKey, err = base64.StdEncoding.DecodeString(v)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s must be base64 encoded: %w", EnvSessionKey, err))
+		case len(cfg.SessionKey) < 32:
+			errs = append(errs, fmt.Errorf("%s must decode to at least 32 bytes", EnvSessionKey))
+		}
+	} else if cfg.Dev {
+		cfg.SessionKey = make([]byte, 32)
+		_, _ = rand.Read(cfg.SessionKey)
+		cfg.Warnings = append(cfg.Warnings, EnvSessionKey+" is not set; using a random key, sessions end on restart")
+	} else {
+		errs = append(errs, fmt.Errorf("%s is required (generate one with: head -c 32 /dev/urandom | base64)", EnvSessionKey))
+	}
+[[- end]]
+[[- if .API]]
+
+	for t := range strings.SplitSeq(os.Getenv(EnvAPITokens), ",") {
+		if t = strings.TrimSpace(t); t == "" {
+			continue
+		}
+
+		if len(t) < 32 {
+			errs = append(errs, fmt.Errorf("%s: tokens must be at least 32 characters", EnvAPITokens))
+			continue
+		}
+
+		cfg.APITokens = append(cfg.APITokens, t)
+	}
+
+	if len(cfg.APITokens) == 0 {
+		cfg.Warnings = append(cfg.Warnings, EnvAPITokens+" is not set; authenticated API routes will reject every request")
+	}
+[[- end]]
+
+	return cfg, errors.Join(errs...)
+}
+
+func getenv(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+
+	return def
+}
+
+func isTrue(s string) bool {
+	switch strings.ToLower(s) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+
+	return false
+}

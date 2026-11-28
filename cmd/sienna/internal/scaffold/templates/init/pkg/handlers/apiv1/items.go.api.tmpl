@@ -1,0 +1,34 @@
+// Package apiv1 implements version 1 of the JSON API.
+package apiv1
+
+import (
+	"net/http"
+
+	"github.com/dusnm/sienna"
+	"github.com/dusnm/sienna/auth"
+)
+
+// Item is a sample resource.
+type Item struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// Items lists items: {"data": [...]}.
+func Items() sienna.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) error {
+		return sienna.OK(w, []Item{{ID: 1, Name: "first"}, {ID: 2, Name: "second"}})
+	}
+}
+
+// Me returns the authenticated principal.
+func Me() sienna.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		p := auth.Current(r.Context())
+		if p == nil {
+			return sienna.Unauthorized("Authentication is required.")
+		}
+
+		return sienna.OK(w, map[string]string{"id": p.PrincipalID()})
+	}
+}

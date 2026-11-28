@@ -1,0 +1,82 @@
+// Package app wires middleware and routes.
+package app
+
+import (
+	"github.com/dusnm/sienna"
+	"github.com/dusnm/sienna/audit"
+	"github.com/dusnm/sienna/auth"
+	"github.com/dusnm/sienna/middleware"
+
+	"[[.Module]]/pkg/container"
+[[- if .API]]
+	"[[.Module]]/pkg/handlers/apiv1"
+[[- end]]
+[[- if .Web]]
+	"[[.Module]]/pkg/handlers/home"
+	"[[.Module]]/pkg/handlers/login"
+[[- end]]
+)
+
+// New builds the application router.
+func New(c *container.Container) (*sienna.Router, error) {
+[[- if .Web]]
+	pages, err := c.Renderer()
+	if err != nil {
+		return nil, err
+	}
+[[ end]]
+	csrf, err := middleware.CSRF()
+	if err != nil {
+		return nil, err
+	}
+
+	r := sienna.New(
+		sienna.WithLogger(c.Logger()),
+[[- if .Web]]
+		sienna.WithErrorPage(pages, "error.html"),
+[[- end]]
+	)
+
+	r.Use(
+		middleware.Recover(),
+		middleware.RequestID(c.Config.RequestIDHeader),
+		audit.Middleware(audit.NewSlogSink(c.AuditLogger())),
+		middleware.RealIP(c.Config.TrustedProxies...),
+		middleware.AccessLog(nil),
+		middleware.SecureHeaders(middleware.SecureHeadersConfig{
+			ContentSecurityPolicy: "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+		}),
+		csrf,
+		middleware.BodyLimit(1<<20),
+[[- if and .Web .API]]
+		auth.Identify(c.Sessions(), c.Tokens()),
+[[- else if .Web]]
+		auth.Identify(c.Sessions()),
+[[- else]]
+		auth.Identify(c.Tokens()),
+[[- end]]
+	)
+
+	r.Health("/healthz")
+[[- if .Web]]
+	r.Static("/assets/", c.Assets())
+
+	r.Get("/", home.Index(pages))
+	r.Get("/login", login.Form(pages), auth.Guest("/"))
+	r.Post("/login", login.Submit(pages, c.Sessions()), audit.Action("auth.login"), auth.Guest("/"))
+	r.Post("/logout", login.Logout(c.Sessions()), auth.Require(auth.RedirectTo("/login")))
+[[- end]]
+[[- if .API]]
+
+	r.Route("/api/v1", func(api *sienna.Router) {
+		api.API()
+		api.Get("/items", apiv1.Items())
+		api.Get("/me", apiv1.Me(), auth.Require())
+		// sienna:api-routes
+	})
+[[- end]]
+
+	// sienna:routes
+
+	return r, nil
+}

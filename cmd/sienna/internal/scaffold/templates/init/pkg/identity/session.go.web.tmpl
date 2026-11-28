@@ -1,0 +1,120 @@
+// Package identity holds the application's authenticators and principals.
+package identity
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/dusnm/sienna/auth"
+)
+
+// User is a signed-in user.
+type User struct {
+	ID string `json:"sub"`
+}
+
+// PrincipalID implements auth.Principal.
+func (u User) PrincipalID() string { return u.ID }
+
+// SessionTTL is how long a session cookie stays valid.
+const SessionTTL = 12 * time.Hour
+
+var errInvalidSession = errors.New("invalid or expired session")
+
+// Sessions issues and verifies HMAC-signed session cookies. It implements
+// auth.Authenticator.
+type Sessions struct {
+	key    []byte
+	secure bool
+}
+
+// NewSessions creates a session manager. secure selects the __Host-
+// cookie prefix and the Secure attribute; disable it only for plain-HTTP
+// development.
+func NewSessions(key []byte, secure bool) *Sessions {
+	return &Sessions{key: key, secure: secure}
+}
+
+func (s *Sessions) cookieName() string {
+	if s.secure {
+		return "__Host-session"
+	}
+
+	return "session"
+}
+
+type claims struct {
+	User
+	Expires int64 `json:"exp"`
+}
+
+func (s *Sessions) sign(payload string) string {
+	mac := hmac.New(sha256.New, s.key)
+	mac.Write([]byte(payload))
+
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// Issue sets a session cookie for u.
+func (s *Sessions) Issue(w http.ResponseWriter, u User) error {
+	data, err := json.Marshal(claims{User: u, Expires: time.Now().Add(SessionTTL).Unix()})
+	if err != nil {
+		return err
+	}
+
+	payload := base64.RawURLEncoding.EncodeToString(data)
+	http.SetCookie(w, &http.Cookie{
+		Name:     s.cookieName(),
+		Value:    payload + "." + s.sign(payload),
+		Path:     "/",
+		MaxAge:   int(SessionTTL.Seconds()),
+		Secure:   s.secure,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	return nil
+}
+
+// Clear removes the session cookie.
+func (s *Sessions) Clear(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     s.cookieName(),
+		Path:     "/",
+		MaxAge:   -1,
+		Secure:   s.secure,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// Authenticate implements auth.Authenticator.
+func (s *Sessions) Authenticate(r *http.Request) (auth.Principal, error) {
+	c, err := r.Cookie(s.cookieName())
+	if err != nil {
+		return nil, auth.ErrNoCredentials
+	}
+
+	payload, sig, ok := strings.Cut(c.Value, ".")
+	if !ok || !hmac.Equal([]byte(sig), []byte(s.sign(payload))) {
+		return nil, errInvalidSession
+	}
+
+	data, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return nil, errInvalidSession
+	}
+
+	var cl claims
+	if err := json.Unmarshal(data, &cl); err != nil || cl.ID == "" || time.Now().Unix() > cl.Expires {
+		return nil, errInvalidSession
+	}
+
+	return cl.User, nil
+}

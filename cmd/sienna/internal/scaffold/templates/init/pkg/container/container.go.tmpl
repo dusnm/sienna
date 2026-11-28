@@ -1,0 +1,143 @@
+// Package container builds and owns the application's services.
+package container
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+[[- if .Web]]
+
+	"github.com/dusnm/sienna/render"
+[[- end]]
+
+	"[[.Module]]/pkg/config"
+	"[[.Module]]/pkg/identity"
+)
+
+// Resources are the files embedded in the binary.
+type Resources struct {
+	Assets    fs.FS
+	Templates fs.FS
+}
+
+// Container lazily constructs services and closes them on shutdown.
+type Container struct {
+	Config *config.Config
+
+	res         Resources
+	logger      *slog.Logger
+	auditLogger *slog.Logger
+[[- if .Web]]
+	renderer    *render.Renderer
+	sessions    *identity.Sessions
+[[- end]]
+[[- if .API]]
+	tokens      *identity.Tokens
+[[- end]]
+	closers     []io.Closer
+}
+
+// New creates a container.
+func New(cfg *config.Config, res Resources) *Container {
+	return &Container{Config: cfg, res: res}
+}
+
+// Logger is the application logger (stderr): text in development, JSON
+// otherwise.
+func (c *Container) Logger() *slog.Logger {
+	if c.logger == nil {
+		opts := &slog.HandlerOptions{Level: c.Config.LogLevel}
+		if c.Config.Dev {
+			c.logger = slog.New(slog.NewTextHandler(os.Stderr, opts))
+		} else {
+			c.logger = slog.New(slog.NewJSONHandler(os.Stderr, opts))
+		}
+	}
+
+	return c.logger
+}
+
+// AuditLogger writes audit events as JSON to stdout, separate from the
+// application log on stderr.
+func (c *Container) AuditLogger() *slog.Logger {
+	if c.auditLogger == nil {
+		c.auditLogger = slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	}
+
+	return c.auditLogger
+}
+[[- if .Web]]
+
+// Assets serves static files: from disk in development (no rebuild
+// needed), embedded otherwise.
+func (c *Container) Assets() fs.FS {
+	if c.Config.Dev {
+		return os.DirFS("assets")
+	}
+
+	sub, err := fs.Sub(c.res.Assets, "assets")
+	if err != nil {
+		panic(err) // the embed directive guarantees the directory exists
+	}
+
+	return sub
+}
+
+// Renderer renders HTML pages. In development templates are re-read from
+// disk on every render.
+func (c *Container) Renderer() (*render.Renderer, error) {
+	if c.renderer == nil {
+		fsys := c.res.Templates
+		if c.Config.Dev {
+			fsys = os.DirFS(".")
+		}
+
+		r, err := render.New(fsys, render.Options{Reload: c.Config.Dev})
+		if err != nil {
+			return nil, err
+		}
+
+		c.renderer = r
+	}
+
+	return c.renderer, nil
+}
+
+// Sessions issues and verifies session cookies.
+func (c *Container) Sessions() *identity.Sessions {
+	if c.sessions == nil {
+		c.sessions = identity.NewSessions(c.Config.SessionKey, !c.Config.Dev)
+	}
+
+	return c.sessions
+}
+[[- end]]
+[[- if .API]]
+
+// Tokens authenticates API bearer tokens.
+func (c *Container) Tokens() *identity.Tokens {
+	if c.tokens == nil {
+		c.tokens = identity.NewTokens(c.Config.APITokens)
+	}
+
+	return c.tokens
+}
+[[- end]]
+
+// OnClose registers a resource (database, client, ...) to be closed on
+// shutdown, in reverse registration order.
+func (c *Container) OnClose(cl io.Closer) {
+	c.closers = append(c.closers, cl)
+}
+
+// Close implements io.Closer.
+func (c *Container) Close() error {
+	var errs []error
+	for i := len(c.closers) - 1; i >= 0; i-- {
+		errs = append(errs, c.closers[i].Close())
+	}
+
+	return errors.Join(errs...)
+}

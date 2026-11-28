@@ -1,0 +1,57 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/dusnm/sienna/server"
+
+	"[[.Module]]/pkg/app"
+	"[[.Module]]/pkg/container"
+)
+
+// Serve runs the HTTP server until SIGINT or SIGTERM, then shuts down
+// gracefully.
+func Serve(res container.Resources, version string, _ []string) int {
+	c, err := load(res)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+
+	logger := c.Logger()
+	for _, w := range c.Config.Warnings {
+		logger.Warn(w)
+	}
+
+	router, err := app.New(c)
+	if err != nil {
+		logger.Error("building the router", slog.Any("error", err))
+		_ = c.Close()
+
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv := server.New(server.Config{
+		Network:    c.Config.Network,
+		Addr:       c.Config.Addr,
+		SocketPath: c.Config.SocketPath,
+		Logger:     logger,
+	}, router)
+	srv.OnShutdown(c)
+
+	logger.Info("starting [[.Name]]", slog.String("version", version))
+	if err := srv.Run(ctx); err != nil {
+		logger.Error("server stopped", slog.Any("error", err))
+		return 1
+	}
+
+	return 0
+}
