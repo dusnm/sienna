@@ -10,7 +10,7 @@ from [polyring](https://codeberg.org/dusnm/polyring).
 - Groups and per-route middleware on top of the standard `ServeMux` patterns
 - Pluggable per-route authentication, audit logging, real-IP resolution,
   access logging, CSRF protection, secure headers
-- TCP or unix socket serving with timeouts and graceful shutdown
+- TCP or unix socket serving with timeouts and graceful shutdown, over HTTP or TLS
 
 Rate limiting and IP banning are intentionally left to the reverse proxy.
 
@@ -93,6 +93,11 @@ ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SI
 defer stop()
 err := srv.Run(ctx)
 ```
+
+Set `TLSCertFile` and `TLSKeyFile` in `server.Config` to serve HTTPS (HTTP/2
+and HTTP/1.1) yourself, e.g. in development with a
+[mkcert](https://github.com/FiloSottile/mkcert) certificate; leave them empty
+behind a reverse proxy that terminates TLS.
 
 See [`examples/basic`](examples/basic/main.go) for a complete, runnable app:
 

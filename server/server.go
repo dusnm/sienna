@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Dušan Mitrović
 
 // Package server runs an http.Handler on TCP or a unix socket with sane
-// timeouts and graceful shutdown.
+// timeouts and graceful shutdown, over plain HTTP or TLS.
 //
 //	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 //	defer stop()
@@ -14,6 +14,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -60,6 +61,13 @@ type Config struct {
 	// SocketMode is applied to the socket file. Defaults to 0660 so that
 	// a reverse proxy in the socket's group can connect.
 	SocketMode fs.FileMode
+
+	// TLSCertFile and TLSKeyFile, both set, serve HTTPS with that
+	// certificate (a PEM chain, leaf first) and key. Both empty serve plain
+	// HTTP, e.g. behind a reverse proxy that terminates TLS. The files are
+	// read once, when Run starts.
+	TLSCertFile string
+	TLSKeyFile  string
 
 	ReadHeaderTimeout time.Duration // default 10s
 	ReadTimeout       time.Duration // default 30s
@@ -140,9 +148,19 @@ func (s *Server) Ready() <-chan net.Addr {
 // Request contexts carry ctx's values but are not cancelled when ctx is,
 // so in-flight requests can finish during shutdown.
 func (s *Server) Run(ctx context.Context) error {
+	tlsConfig, err := s.tlsConfig()
+	if err != nil {
+		return errors.Join(err, s.close())
+	}
+
 	ln, display, err := s.listen()
 	if err != nil {
 		return errors.Join(err, s.close())
+	}
+
+	if tlsConfig != nil {
+		ln = tls.NewListener(ln, tlsConfig)
+		display = "https" + display[len("http"):]
 	}
 
 	srv := &http.Server{
@@ -152,6 +170,7 @@ func (s *Server) Run(ctx context.Context) error {
 		WriteTimeout:      s.cfg.WriteTimeout,
 		IdleTimeout:       s.cfg.IdleTimeout,
 		MaxHeaderBytes:    s.cfg.MaxHeaderBytes,
+		TLSConfig:         tlsConfig,
 		ErrorLog:          slog.NewLogLogger(s.cfg.Logger.Handler(), slog.LevelWarn),
 		BaseContext: func(net.Listener) context.Context {
 			return context.WithoutCancel(ctx)
@@ -182,6 +201,33 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	return errors.Join(err, s.close())
+}
+
+// ErrTLSConfig is returned when only one of TLSCertFile and TLSKeyFile is
+// set.
+var ErrTLSConfig = errors.New("server: TLSCertFile and TLSKeyFile must be set together")
+
+// tlsConfig loads the certificate; nil without one (plain HTTP).
+func (s *Server) tlsConfig() (*tls.Config, error) {
+	cert, key := s.cfg.TLSCertFile, s.cfg.TLSKeyFile
+	if cert == "" && key == "" {
+		return nil, nil
+	}
+
+	if cert == "" || key == "" {
+		return nil, ErrTLSConfig
+	}
+
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		return nil, fmt.Errorf("server: loading the TLS certificate: %w", err)
+	}
+
+	return &tls.Config{
+		Certificates: []tls.Certificate{pair},
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"h2", "http/1.1"},
+	}, nil
 }
 
 func (s *Server) listen() (net.Listener, string, error) {
