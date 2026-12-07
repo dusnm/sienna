@@ -162,6 +162,17 @@ into `type` URIs.
 | `sienna.Paginated(w, r, items, page)` | 200 + `Link` | `{"data": [...], "meta": {"total", "limit", "offset"}}` |
 | `sienna.JSON(w, status, v)` | any | `v` as-is (escape hatch) |
 
+Set `page.Extra` to add fields to `meta`, such as sums over the whole
+collection. It must encode as a JSON object and can't set `total`, `limit`
+or `offset`:
+
+```go
+page.Extra = struct {
+	Sum int64 `json:"sum"`
+}{sum}
+// "meta": {"total": 45, "limit": 10, "offset": 20, "sum": 1234}
+```
+
 Lists that aren't paginated are just `{"data": [...]}`. Nil slices encode
 as `[]`. Bodies are fully encoded before the status is written, so an
 encoding failure becomes a clean 500.

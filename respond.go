@@ -76,17 +76,62 @@ type Envelope struct {
 }
 
 // Meta carries pagination facts. It is only present on paginated lists.
+// Extra's fields follow total, limit and offset in the same object.
 type Meta struct {
 	Total  int `json:"total"`
 	Limit  int `json:"limit"`
 	Offset int `json:"offset"`
+	Extra  any `json:"-"`
 }
 
-// Page describes one page of a paginated collection.
+// MarshalJSON writes total, limit and offset, then Extra's fields. Extra
+// must encode as a JSON object (or null) and may not use those three names.
+func (m Meta) MarshalJSON() ([]byte, error) {
+	type facts Meta
+
+	b, err := json.Marshal(facts(m))
+	if err != nil || m.Extra == nil {
+		return b, err
+	}
+
+	e, err := json.Marshal(m.Extra)
+	if err != nil {
+		return nil, err
+	}
+
+	if string(e) == "null" {
+		return b, nil
+	}
+
+	var fields map[string]json.RawMessage
+	if len(e) == 0 || e[0] != '{' || json.Unmarshal(e, &fields) != nil {
+		return nil, errors.New("sienna: Page.Extra must encode as a JSON object")
+	}
+
+	for _, k := range []string{"total", "limit", "offset"} {
+		if _, ok := fields[k]; ok {
+			return nil, fmt.Errorf("sienna: Page.Extra can't set %q", k)
+		}
+	}
+
+	if len(fields) == 0 {
+		return b, nil
+	}
+
+	// Both are compact objects: drop b's closing brace and e's opening one.
+	out := append(b[:len(b)-1:len(b)-1], ',')
+
+	return append(out, e[1:]...), nil
+}
+
+// Page describes one page of a paginated collection. Extra, when set, adds
+// fields to the response's meta, such as sums over the whole collection;
+// it must encode as a JSON object.
 type Page struct {
 	Limit  int
 	Offset int
 	Total  int
+	Extra  any
 }
 
 // normalize turns nil slices and maps into empty ones so they encode as
@@ -143,7 +188,7 @@ func Paginated(w http.ResponseWriter, r *http.Request, items any, p Page) error 
 
 	return JSON(w, http.StatusOK, Envelope{
 		Data: normalize(items),
-		Meta: &Meta{Total: p.Total, Limit: p.Limit, Offset: p.Offset},
+		Meta: &Meta{Total: p.Total, Limit: p.Limit, Offset: p.Offset, Extra: p.Extra},
 	})
 }
 

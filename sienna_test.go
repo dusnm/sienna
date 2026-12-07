@@ -426,3 +426,37 @@ func TestRoutesIntrospection(t *testing.T) {
 		t.Errorf("members %+v", m)
 	}
 }
+
+func TestPaginatedExtra(t *testing.T) {
+	r := sienna.New(sienna.WithLogger(quietLogger()))
+	serve := func(path string, extra any) {
+		r.Get(path, func(w http.ResponseWriter, req *http.Request) error {
+			return sienna.Paginated(w, req, []int{1}, sienna.Page{Limit: 10, Total: 1, Extra: extra})
+		})
+	}
+
+	serve("/sum", struct {
+		Sum  int64    `json:"sum"`
+		Tags []string `json:"tags,omitempty"`
+	}{Sum: 7})
+	serve("/nil", nil)
+	serve("/empty", map[string]int{})
+	serve("/array", []int{1})
+	serve("/clash", map[string]int{"total": 2})
+
+	for path, want := range map[string]string{
+		"/sum":   `{"data":[1],"meta":{"total":1,"limit":10,"offset":0,"sum":7}}`,
+		"/nil":   `{"data":[1],"meta":{"total":1,"limit":10,"offset":0}}`,
+		"/empty": `{"data":[1],"meta":{"total":1,"limit":10,"offset":0}}`,
+	} {
+		if got := strings.TrimSpace(do(t, r, "GET", path, nil).Body.String()); got != want {
+			t.Errorf("%s: %s", path, got)
+		}
+	}
+
+	for _, path := range []string{"/array", "/clash"} {
+		if rec := do(t, r, "GET", path, nil); rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
